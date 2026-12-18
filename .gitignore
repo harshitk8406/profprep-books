@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+*.db
+
+# Env files
+.env
+backend/.env
+ingest/.env
+frontend/.env.local
+frontend/.env
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+
+# Local PDFs (never commit 670 MB of textbooks to git!)
+ingest/books/
+*.pdf

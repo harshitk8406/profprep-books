@@ -1,0 +1,87 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+.exam-prose {
+  color: #1e293b;
+  line-height: 1.7;
+  font-size: 0.95rem;
+}
+
+.exam-prose h1,
+.exam-prose h2,
+.exam-prose h3,
+.exam-prose h4 {
+  color: #0f172a;
+  font-weight: 700;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+
+.exam-prose h2 {
+  font-size: 1.125rem;
+  border-bottom: 1px solid #e2e8f0;
+  padding-bottom: 0.25rem;
+}
+
+.exam-prose h3 {
+  font-size: 1rem;
+}
+
+.exam-prose p {
+  margin-bottom: 0.75rem;
+}
+
+.exam-prose ul,
+.exam-prose ol {
+  margin-bottom: 0.75rem;
+  padding-left: 1.35rem;
+}
+
+.exam-prose ul {
+  list-style-type: disc;
+}
+
+.exam-prose ol {
+  list-style-type: decimal;
+}
+
+.exam-prose li {
+  margin-bottom: 0.35rem;
+}
+
+.exam-prose strong {
+  color: #0f172a;
+  font-weight: 600;
+}
+
+.exam-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1rem 0;
+  font-size: 0.875rem;
+}
+
+.exam-prose th,
+.exam-prose td {
+  border: 1px solid #cbd5e1;
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+
+.exam-prose th {
+  background-color: #f1f5f9;
+  font-weight: 600;
+}
+
+.exam-prose code {
+  background-color: #f1f5f9;
+  padding: 0.15rem 0.35rem;
+  border-radius: 0.25rem;
+  font-size: 0.85em;
+}
