@@ -39,16 +39,23 @@ export default function HomePage() {
   const wakeAndLoadBooks = useCallback(async () => {
     setServerStatus("waking");
     setServerError("");
-    try {
-      await checkHealth();
-      const loadedBooks = await fetchBooks();
-      setBooks(loadedBooks);
-      setServerStatus("online");
-    } catch (err) {
-      setServerStatus("error");
-      setServerError(
-        err instanceof Error ? err.message : "Could not reach backend"
-      );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await checkHealth();
+        const loadedBooks = await fetchBooks();
+        setBooks(loadedBooks);
+        setServerStatus("online");
+        return;
+      } catch (err) {
+        if (attempt === 0) {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          continue;
+        }
+        setServerStatus("error");
+        setServerError(
+          err instanceof Error ? err.message : "Could not reach backend"
+        );
+      }
     }
   }, []);
 
@@ -72,6 +79,11 @@ export default function HomePage() {
       });
       setResult(data);
       setServerStatus("online");
+      if (books.length === 0) {
+        fetchBooks()
+          .then(setBooks)
+          .catch(() => {});
+      }
     } catch (err) {
       setError(
         err instanceof Error
