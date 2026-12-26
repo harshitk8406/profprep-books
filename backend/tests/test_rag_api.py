@@ -447,3 +447,83 @@ def test_bibliography_chunks_filtered_and_env_pdf_url_resolved():
         assert page["has_pdf"] is True
         assert page["can_render_image"] is False
         assert page["pdf_url"] == "https://cdn.example.com/katzung.pdf"
+
+
+def test_turso_book_pages_blob_render_and_highlight_without_local_pdf():
+    import asyncio
+    import fitz
+
+    # Build a single-page PDF blob in memory (no file on disk!)
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 100),
+        "Thiazide diuretics inhibit sodium chloride reabsorption in the distal convoluted tubule.",
+    )
+    page.insert_text(
+        (72, 140),
+        "Loop diuretics inhibit the NKCC2 cotransporter in the thick ascending limb.",
+    )
+    single_pdf_bytes = doc.tobytes(garbage=4, deflate=True)
+    doc.close()
+
+    chunk_text = (
+        "Thiazide diuretics inhibit sodium chloride reabsorption in the distal convoluted tubule. "
+        "Loop diuretics inhibit the NKCC2 cotransporter in the thick ascending limb."
+    )
+    db = DatabaseClient("file::memory:", embedding_dim=4)
+
+    async def _seed():
+        await db.init_schema()
+        await db.execute(
+            "INSERT INTO books (id, title, subject, total_pages) VALUES (?, ?, ?, ?);",
+            [1, "Cloud Only Textbook", "Pharmacology", 1],
+        )
+        await db.execute(
+            """
+            INSERT INTO chunks (id, book_id, pdf_page, printed_page, chapter, chunk_index, content, embedding)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            [42, 1, 1, "1", "Diuretics", 0, chunk_text, json.dumps([1.0, 0.0, 0.0, 0.0])],
+        )
+        await db.execute(
+            "INSERT INTO book_pages (book_id, pdf_page, pdf_blob) VALUES (?, ?, ?);",
+            [1, 1, single_pdf_bytes],
+        )
+
+    asyncio.run(_seed())
+    settings = Settings(
+        turso_database_url="file::memory:",
+        groq_api_key="test-key",
+        embedding_dimensions=4,
+        books_pdf_dir="/nonexistent-dir-simulating-render",
+    )
+    app = create_app(settings=settings, db_client=db, ai_client=FakeAI())
+
+    with TestClient(app) as client:
+        books = client.get("/api/books").json()
+        assert books[0]["has_pdf"] is True
+        assert books[0]["can_render_image"] is True
+        assert books[0]["pdf_url"] == "/api/books/1/pages/1/pdf"
+
+        meta = client.get("/api/books/1/pages/1").json()
+        assert meta["has_pdf"] is True
+        assert meta["can_render_image"] is True
+        assert meta["pdf_url"] == "/api/books/1/pages/1/pdf"
+
+        plain_img = client.get("/api/books/1/pages/1/image?dpi=96")
+        assert plain_img.status_code == 200
+        assert plain_img.content.startswith(b"\x89PNG")
+
+        hl_img = client.get(
+            "/api/books/1/pages/1/image?dpi=96&highlight_chunk_id=42"
+            "&highlight_query=Loop%20diuretics%20inhibit%20NKCC2%20cotransporter"
+        )
+        assert hl_img.status_code == 200
+        assert hl_img.content.startswith(b"\x89PNG")
+        assert hl_img.content != plain_img.content
+
+        page_pdf = client.get("/api/books/1/pages/1/pdf")
+        assert page_pdf.status_code == 200
+        assert page_pdf.headers["content-type"] == "application/pdf"
+        assert page_pdf.content.startswith(b"%PDF")

@@ -186,6 +186,17 @@ def ensure_schema(
                 """,
                 [],
             ),
+            (
+                """
+                CREATE TABLE IF NOT EXISTS book_pages (
+                    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                    pdf_page INTEGER NOT NULL,
+                    pdf_blob BLOB NOT NULL,
+                    PRIMARY KEY (book_id, pdf_page)
+                );
+                """,
+                [],
+            ),
         ]
     )
 

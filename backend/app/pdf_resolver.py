@@ -376,6 +376,46 @@ def _apply_highlights(
     return count
 
 
+def render_pdf_bytes_png(
+    pdf_bytes: bytes,
+    dpi: int = 150,
+    highlight_text: str = "",
+    highlight_query: str = "",
+) -> tuple[bytes, int]:
+    """Render page 1 of a single-page PDF byte blob to PNG bytes with optional highlights."""
+    if fitz is None:
+        raise RuntimeError("PyMuPDF is not installed on this server.")
+
+    safe_dpi = max(72, min(dpi, 220))
+    scale = safe_dpi / 72.0
+
+    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        total_pages = len(doc)
+        if total_pages < 1:
+            raise IndexError("Single-page PDF blob is empty.")
+        page = doc[0]
+        if highlight_text.strip():
+            _apply_highlights(page, highlight_text, highlight_query=highlight_query)
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False, annots=True)
+        return pix.tobytes("png"), total_pages
+
+
+def extract_single_page_pdf(pdf_path: Path, pdf_page: int) -> bytes:
+    """Extract a single 1-based page from a local PDF as compressed PDF bytes."""
+    if fitz is None:
+        raise RuntimeError("PyMuPDF is not installed on this server.")
+    with fitz.open(pdf_path) as doc:
+        total_pages = len(doc)
+        if pdf_page < 1 or pdf_page > total_pages:
+            raise IndexError(f"Page {pdf_page} is out of range (1-{total_pages}).")
+        out_doc = fitz.open()
+        try:
+            out_doc.insert_pdf(doc, from_page=pdf_page - 1, to_page=pdf_page - 1)
+            return out_doc.tobytes(garbage=4, deflate=True)
+        finally:
+            out_doc.close()
+
+
 def render_pdf_page_png(
     pdf_path: Path,
     pdf_page: int,

@@ -160,7 +160,12 @@ export function resolveBookPdfUrl(
 ): string | null {
   if (!pdfUrl) return null;
   const full = /^https?:\/\//i.test(pdfUrl) ? pdfUrl : `${API_BASE}${pdfUrl}`;
-  if (pdfPage && pdfPage >= 1 && !full.includes("#")) {
+  if (
+    pdfPage &&
+    pdfPage >= 1 &&
+    !full.includes("#") &&
+    !/\/pages\/\d+\/pdf(\?|$)/i.test(full)
+  ) {
     return `${full}#page=${pdfPage}`;
   }
   return full;

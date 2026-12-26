@@ -174,6 +174,16 @@ class DatabaseClient:
                 USING fts5(content, chapter, content='chunks', content_rowid='id');
                 """
             )
+            await self.execute(
+                """
+                CREATE TABLE IF NOT EXISTS book_pages (
+                    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                    pdf_page INTEGER NOT NULL,
+                    pdf_blob BLOB NOT NULL,
+                    PRIMARY KEY (book_id, pdf_page)
+                );
+                """
+            )
             return
 
         await self.execute(
@@ -211,6 +221,16 @@ class DatabaseClient:
             """
             CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts
             USING fts5(content, chapter, content='chunks', content_rowid='id');
+            """
+        )
+        await self.execute(
+            """
+            CREATE TABLE IF NOT EXISTS book_pages (
+                book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                pdf_page INTEGER NOT NULL,
+                pdf_blob BLOB NOT NULL,
+                PRIMARY KEY (book_id, pdf_page)
+            );
             """
         )
 
@@ -270,6 +290,38 @@ class DatabaseClient:
             [chunk_id, book_id, pdf_page],
         )
         return rows[0] if rows else None
+
+    async def get_book_ids_with_pages(self) -> set[int]:
+        try:
+            rows = await self.execute("SELECT DISTINCT book_id FROM book_pages;")
+            return {int(r["book_id"]) for r in rows if r.get("book_id") is not None}
+        except Exception:
+            return set()
+
+    async def has_book_pages(self, book_id: int) -> bool:
+        try:
+            rows = await self.execute(
+                "SELECT 1 AS ok FROM book_pages WHERE book_id = ? LIMIT 1;",
+                [book_id],
+            )
+            return bool(rows)
+        except Exception:
+            return False
+
+    async def get_page_pdf_blob(self, book_id: int, pdf_page: int) -> bytes | None:
+        try:
+            rows = await self.execute(
+                "SELECT pdf_blob FROM book_pages WHERE book_id = ? AND pdf_page = ? LIMIT 1;",
+                [book_id, pdf_page],
+            )
+        except Exception:
+            return None
+        if not rows:
+            return None
+        blob = rows[0].get("pdf_blob")
+        if isinstance(blob, (bytes, bytearray)):
+            return bytes(blob)
+        return None
 
     async def get_adjacent_text_pages(
         self, book_id: int, pdf_page: int

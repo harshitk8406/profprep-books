@@ -12,7 +12,14 @@ from pydantic import BaseModel, Field
 from app.config import Settings, get_settings
 from app.db import DatabaseClient
 from app.gemini_client import AIClientProtocol, GeminiAIClient, GroqAIClient
-from app.pdf_resolver import BookPDFResolver, get_pdf_page_meta, render_pdf_page_png
+from app.pdf_resolver import (
+    BookPDFResolver,
+    extract_single_page_pdf,
+    get_pdf_page_meta,
+    has_pymupdf,
+    render_pdf_bytes_png,
+    render_pdf_page_png,
+)
 from app.rag import answer_question
 
 
@@ -178,11 +185,16 @@ def create_app(
     async def get_books():
         db: DatabaseClient = app.state.db
         rows = await db.list_books()
+        turso_page_book_ids = await db.get_book_ids_with_pages()
         books_out: list[BookOut] = []
         for r in rows:
             bid = int(r["id"])
             title = str(r["title"])
             has_pdf, can_render_image, pdf_url, _ = _pdf_info(bid, title)
+            if not has_pdf and bid in turso_page_book_ids:
+                has_pdf = True
+                can_render_image = has_pymupdf()
+                pdf_url = f"/api/books/{bid}/pages/1/pdf"
             books_out.append(
                 BookOut(
                     id=bid,
@@ -213,6 +225,11 @@ def create_app(
             )
 
         has_pdf, can_render_image, pdf_url, resolved = _pdf_info(book_id, title)
+        if not has_pdf and await db.has_book_pages(book_id):
+            has_pdf = True
+            can_render_image = has_pymupdf()
+            pdf_url = f"/api/books/{book_id}/pages/{pdf_page}/pdf"
+
         rows = await db.get_page_chunks(book_id, pdf_page)
         prev_text_page, next_text_page = await db.get_adjacent_text_pages(book_id, pdf_page)
 
@@ -285,11 +302,6 @@ def create_app(
 
         _, _, _, resolved = _pdf_info(book_id, str(book["title"]))
         local_path = getattr(resolved, "local_path", None)
-        if local_path is None:
-            raise HTTPException(
-                status_code=404,
-                detail="Original PDF file is not available on this server.",
-            )
 
         highlight_text = ""
         if highlight_chunk_id is not None:
@@ -298,14 +310,31 @@ def create_app(
                 highlight_text = str(chunk.get("content") or "")
 
         try:
-            png_bytes, _ = await run_in_threadpool(
-                render_pdf_page_png,
-                local_path,
-                pdf_page,
-                dpi,
-                highlight_text,
-                highlight_query,
-            )
+            if local_path is not None:
+                png_bytes, _ = await run_in_threadpool(
+                    render_pdf_page_png,
+                    local_path,
+                    pdf_page,
+                    dpi,
+                    highlight_text,
+                    highlight_query,
+                )
+            else:
+                pdf_blob = await db.get_page_pdf_blob(book_id, pdf_page)
+                if pdf_blob is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Original PDF page is not available on this server.",
+                    )
+                png_bytes, _ = await run_in_threadpool(
+                    render_pdf_bytes_png,
+                    pdf_blob,
+                    dpi,
+                    highlight_text,
+                    highlight_query,
+                )
+        except HTTPException:
+            raise
         except RuntimeError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
         except IndexError as exc:
@@ -315,6 +344,40 @@ def create_app(
             content=png_bytes,
             media_type="image/png",
             headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @app.get("/api/books/{book_id}/pages/{pdf_page}/pdf")
+    async def get_book_page_pdf(book_id: int, pdf_page: int):
+        db: DatabaseClient = app.state.db
+        book = await db.get_book(book_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Book not found.")
+
+        pdf_blob = await db.get_page_pdf_blob(book_id, pdf_page)
+        if pdf_blob is None:
+            _, _, _, resolved = _pdf_info(book_id, str(book["title"]))
+            local_path = getattr(resolved, "local_path", None)
+            if local_path is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Original PDF page is not available on this server.",
+                )
+            try:
+                pdf_blob = await run_in_threadpool(
+                    extract_single_page_pdf, local_path, pdf_page
+                )
+            except RuntimeError as exc:
+                raise HTTPException(status_code=501, detail=str(exc)) from exc
+            except IndexError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return Response(
+            content=pdf_blob,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="book-{book_id}-page-{pdf_page}.pdf"',
+                "Cache-Control": "public, max-age=3600",
+            },
         )
 
     @app.get("/api/books/{book_id}/pdf")
