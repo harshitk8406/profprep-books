@@ -384,3 +384,66 @@ def test_pdf_page_image_highlights_cited_chunk_and_sentence(tmp_path: Path):
         assert highlighted_sentence.status_code == 200
         assert highlighted_chunk.content != plain.content
         assert highlighted_sentence.content != highlighted_chunk.content
+
+
+def test_bibliography_chunks_filtered_and_env_pdf_url_resolved():
+    import asyncio
+    from app.rag import _is_bibliography_chunk
+
+    ref_chunk = (
+        "770 SECTION VII Endocrine Drugs\n"
+        "REFERENCES\n"
+        "Action to Control Cardiovascular Risks in Diabetes Study Group: Effects of "
+        "intensive glucose lowering in type 2 diabetes. N Engl J Med 2008;358:2545.\n"
+        "Adler AI et al: Association of systolic blood pressure with complications. "
+        "Br Med J 2000;321:412.\n"
+        "ADVANCE Collaborative Group: Intensive blood glucose control. N Engl J Med 2008;358:2560."
+    )
+    ref_cont_chunk = (
+        "P-1 therapies safe? Diabetes Care 2013;36:2118.\n"
+        "Diabetes Prevention Program Research Group: Reduction in type 2 diabetes. "
+        "N Engl J Med 2002;346:393.\n"
+        "Bennett WL et al: Comparative effectiveness. Ann Intern Med 2011;154:602."
+    )
+    real_chunk = (
+        "Metformin reduces hepatic gluconeogenesis and improves insulin sensitivity. "
+        "It is first-line therapy for type 2 diabetes mellitus and does not cause weight gain "
+        "or hypoglycemia when used as monotherapy (see Table 41-5)."
+    )
+    assert _is_bibliography_chunk(ref_chunk) is True
+    assert _is_bibliography_chunk(ref_cont_chunk) is True
+    assert _is_bibliography_chunk(real_chunk) is False
+
+    db = DatabaseClient("file::memory:", embedding_dim=4)
+
+    async def _seed():
+        await db.init_schema()
+        await db.execute(
+            "INSERT INTO books (id, title, subject, total_pages) VALUES (?, ?, ?, ?);",
+            [1, "Katzung Basic and Clinical Pharmacology 14th Edition 2018", "Pharmacology", 1264],
+        )
+
+    asyncio.run(_seed())
+    settings = Settings(
+        turso_database_url="file::memory:",
+        groq_api_key="test-key",
+        embedding_dimensions=4,
+        books_pdf_dir="/nonexistent-dir-for-test",
+        book_pdf_urls=json.dumps(
+            {
+                "Katzung Basic and Clinical Pharmacology 14th Edition 2018": "https://cdn.example.com/katzung.pdf"
+            }
+        ),
+    )
+    app = create_app(settings=settings, db_client=db, ai_client=FakeAI())
+
+    with TestClient(app) as client:
+        books = client.get("/api/books").json()
+        assert books[0]["has_pdf"] is True
+        assert books[0]["can_render_image"] is False
+        assert books[0]["pdf_url"] == "https://cdn.example.com/katzung.pdf"
+
+        page = client.get("/api/books/1/pages/96").json()
+        assert page["has_pdf"] is True
+        assert page["can_render_image"] is False
+        assert page["pdf_url"] == "https://cdn.example.com/katzung.pdf"

@@ -91,7 +91,7 @@ def create_app(
     ai_client: AIClientProtocol | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
-    pdf_resolver = BookPDFResolver(cfg.books_pdf_dir)
+    pdf_resolver = BookPDFResolver(cfg.books_pdf_dir, cfg.book_pdf_urls)
 
     def _pdf_info(book_id: int, book_title: str) -> tuple[bool, bool, str | None, object]:
         resolved = pdf_resolver.resolve(book_title)

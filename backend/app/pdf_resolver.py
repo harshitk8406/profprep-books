@@ -37,8 +37,27 @@ class ResolvedBookPDF:
 class BookPDFResolver:
     """Safely maps indexed book titles to local PDFs (or optional external PDF URLs)."""
 
-    def __init__(self, pdf_dir: str = ""):
+    def __init__(self, pdf_dir: str = "", book_pdf_urls_json: str = ""):
         self.pdf_dir = self._resolve_pdf_dir(pdf_dir)
+        self.env_pdf_urls = self._parse_pdf_urls_json(book_pdf_urls_json)
+
+    @staticmethod
+    def _parse_pdf_urls_json(raw_json: str) -> dict[str, str]:
+        if not raw_json.strip():
+            return {}
+        try:
+            data = json.loads(raw_json)
+            if not isinstance(data, dict):
+                return {}
+            out: dict[str, str] = {}
+            for key, val in data.items():
+                norm_key = _normalize_title(str(key))
+                url = str(val or "").strip()
+                if norm_key and url.startswith(("https://", "http://")):
+                    out[norm_key] = url
+            return out
+        except Exception:
+            return {}
 
     @staticmethod
     def _resolve_pdf_dir(raw_dir: str) -> Path | None:
@@ -62,12 +81,14 @@ class BookPDFResolver:
             return {}
 
     def resolve(self, book_title: str) -> ResolvedBookPDF:
-        if self.pdf_dir is None:
-            return ResolvedBookPDF()
-
         target = _normalize_title(book_title)
         if not target:
             return ResolvedBookPDF()
+
+        env_url = self.env_pdf_urls.get(target)
+
+        if self.pdf_dir is None:
+            return ResolvedBookPDF(external_url=env_url)
 
         cfg = self._load_config()
         resolved_dir = self.pdf_dir.resolve()
@@ -78,7 +99,7 @@ class BookPDFResolver:
                 continue
             cfg_title = _normalize_title(str(meta.get("title") or ""))
             if cfg_title and cfg_title == target:
-                external_url = str(meta.get("pdf_url") or "").strip() or None
+                external_url = str(meta.get("pdf_url") or "").strip() or env_url
                 candidate = (resolved_dir / filename).resolve()
                 if (
                     candidate.parent == resolved_dir
@@ -99,13 +120,13 @@ class BookPDFResolver:
             if stem_title == target:
                 meta = cfg.get(pdf_path.name, {})
                 external_url = (
-                    str(meta.get("pdf_url") or "").strip() or None
+                    str(meta.get("pdf_url") or "").strip() or env_url
                     if isinstance(meta, dict)
-                    else None
+                    else env_url
                 )
                 return ResolvedBookPDF(local_path=pdf_path, external_url=external_url)
 
-        return ResolvedBookPDF()
+        return ResolvedBookPDF(external_url=env_url)
 
 
 _STOP_WORDS = {

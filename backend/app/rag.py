@@ -127,6 +127,34 @@ def _build_user_prompt(question: str, exam_format: ExamFormat, hits: list[ChunkH
     )
 
 
+_JOURNAL_CITE_RE = re.compile(
+    r"\b(?:19|20)\d{2}\s*;\s*\d+\s*(?:\([^)]*\))?\s*:\s*S?\d+", re.I
+)
+_ET_AL_RE = re.compile(r"\bet al\s*[:.,]", re.I)
+
+
+def _is_bibliography_chunk(text: str) -> bool:
+    """Detect chapter REFERENCES / bibliography chunks that shouldn't crowd out real content."""
+    compact = re.sub(r"\s+", " ", text)
+    cite_hits = len(_JOURNAL_CITE_RE.findall(compact))
+    et_al_hits = len(_ET_AL_RE.findall(compact))
+    has_ref_header = bool(re.search(r"(?:^|\n)\s*REFERENCES\s*(?:\n|$)", text))
+    # Roughly estimate whether citations dominate the chunk (> ~250 chars per cite or explicit header).
+    if has_ref_header and (cite_hits >= 2 or et_al_hits >= 2):
+        return True
+    if cite_hits >= 4:
+        return True
+    if cite_hits >= 3 and et_al_hits >= 2:
+        return True
+    if cite_hits >= 3 and len(compact) < 1650 and et_al_hits >= 1:
+        return True
+    return False
+
+
+def _filter_non_bibliography(hits: list[ChunkHit]) -> list[ChunkHit]:
+    return [h for h in hits if not _is_bibliography_chunk(h.content)]
+
+
 async def answer_question(
     db: DatabaseClient,
     ai: AIClientProtocol,
@@ -136,10 +164,16 @@ async def answer_question(
     top_k: int = 8,
 ) -> RAGResponse:
     query_embedding = await ai.embed_query(question)
-    vector_hits = await db.vector_search(query_embedding, limit=top_k, book_id=book_id)
-    keyword_hits = await db.keyword_search(
-        _tokenize_for_fts(question), limit=top_k, book_id=book_id
+    fetch_limit = max(top_k * 3, 18)
+    raw_vector_hits = await db.vector_search(
+        query_embedding, limit=fetch_limit, book_id=book_id
     )
+    raw_keyword_hits = await db.keyword_search(
+        _tokenize_for_fts(question), limit=fetch_limit, book_id=book_id
+    )
+
+    vector_hits = _filter_non_bibliography(raw_vector_hits) or raw_vector_hits
+    keyword_hits = _filter_non_bibliography(raw_keyword_hits) or raw_keyword_hits
     fused_hits = _fuse_hits(vector_hits, keyword_hits, top_k=top_k)
 
     if not fused_hits:
