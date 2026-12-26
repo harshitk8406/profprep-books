@@ -22,6 +22,7 @@ class Settings(BaseSettings):
 
     allowed_origins: str = "http://localhost:3000"
     top_k_chunks: int = 6
+    books_pdf_dir: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

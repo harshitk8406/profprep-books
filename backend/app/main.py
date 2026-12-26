@@ -3,14 +3,26 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
 from app.config import Settings, get_settings
 from app.db import DatabaseClient
 from app.gemini_client import AIClientProtocol, GeminiAIClient, GroqAIClient
+from app.pdf_resolver import BookPDFResolver, get_pdf_page_meta, render_pdf_page_png
 from app.rag import answer_question
+
+
+def _find_chunk_overlap(prev_text: str, curr_text: str, max_overlap: int = 260) -> int:
+    """Return overlapping suffix/prefix character length between adjacent page chunks."""
+    limit = min(max_overlap, len(prev_text), len(curr_text))
+    for n in range(limit, 15, -1):
+        if prev_text.endswith(curr_text[:n]):
+            return n
+    return 0
 
 
 class AskRequest(BaseModel):
@@ -42,6 +54,35 @@ class BookOut(BaseModel):
     subject: str
     total_pages: int
     chunk_count: int
+    has_pdf: bool = False
+    can_render_image: bool = False
+    pdf_url: str | None = None
+
+
+class PageChunkOut(BaseModel):
+    id: int
+    chunk_index: int
+    content: str
+    overlap_with_prev: int = 0
+
+
+class BookPageOut(BaseModel):
+    book_id: int
+    book_title: str
+    subject: str
+    pdf_page: int
+    printed_page: str
+    chapter: str
+    total_pages: int
+    prev_page: int | None = None
+    next_page: int | None = None
+    prev_text_page: int | None = None
+    next_text_page: int | None = None
+    has_pdf: bool = False
+    can_render_image: bool = False
+    pdf_url: str | None = None
+    is_empty_text: bool = False
+    chunks: list[PageChunkOut]
 
 
 def create_app(
@@ -50,6 +91,16 @@ def create_app(
     ai_client: AIClientProtocol | None = None,
 ) -> FastAPI:
     cfg = settings or get_settings()
+    pdf_resolver = BookPDFResolver(cfg.books_pdf_dir)
+
+    def _pdf_info(book_id: int, book_title: str) -> tuple[bool, bool, str | None, object]:
+        resolved = pdf_resolver.resolve(book_title)
+        pdf_url: str | None = None
+        if resolved.local_path is not None:
+            pdf_url = f"/api/books/{book_id}/pdf"
+        elif resolved.external_url:
+            pdf_url = resolved.external_url
+        return resolved.has_pdf, resolved.can_render_page_image, pdf_url, resolved
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -106,6 +157,7 @@ def create_app(
         allow_credentials=False,
         allow_methods=["GET", "POST", "OPTIONS"],
         allow_headers=["*"],
+        expose_headers=["Accept-Ranges", "Content-Range", "Content-Length"],
     )
 
     @app.get("/health")
@@ -126,16 +178,166 @@ def create_app(
     async def get_books():
         db: DatabaseClient = app.state.db
         rows = await db.list_books()
-        return [
-            BookOut(
-                id=int(r["id"]),
-                title=str(r["title"]),
-                subject=str(r.get("subject") or ""),
-                total_pages=int(r.get("total_pages") or 0),
-                chunk_count=int(r.get("chunk_count") or 0),
+        books_out: list[BookOut] = []
+        for r in rows:
+            bid = int(r["id"])
+            title = str(r["title"])
+            has_pdf, can_render_image, pdf_url, _ = _pdf_info(bid, title)
+            books_out.append(
+                BookOut(
+                    id=bid,
+                    title=title,
+                    subject=str(r.get("subject") or ""),
+                    total_pages=int(r.get("total_pages") or 0),
+                    chunk_count=int(r.get("chunk_count") or 0),
+                    has_pdf=has_pdf,
+                    can_render_image=can_render_image,
+                    pdf_url=pdf_url,
+                )
             )
-            for r in rows
-        ]
+        return books_out
+
+    @app.get("/api/books/{book_id}/pages/{pdf_page}", response_model=BookPageOut)
+    async def get_book_page(book_id: int, pdf_page: int):
+        db: DatabaseClient = app.state.db
+        book = await db.get_book(book_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Book not found.")
+
+        title = str(book["title"])
+        total_pages = int(book.get("total_pages") or 0)
+        if pdf_page < 1 or (total_pages > 0 and pdf_page > total_pages):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Page {pdf_page} is out of range (1-{total_pages or '?'}).",
+            )
+
+        has_pdf, can_render_image, pdf_url, resolved = _pdf_info(book_id, title)
+        rows = await db.get_page_chunks(book_id, pdf_page)
+        prev_text_page, next_text_page = await db.get_adjacent_text_pages(book_id, pdf_page)
+
+        chunks_out: list[PageChunkOut] = []
+        prev_content = ""
+        for row in rows:
+            content = str(row["content"])
+            overlap = _find_chunk_overlap(prev_content, content) if prev_content else 0
+            chunks_out.append(
+                PageChunkOut(
+                    id=int(row["id"]),
+                    chunk_index=int(row["chunk_index"]),
+                    content=content,
+                    overlap_with_prev=overlap,
+                )
+            )
+            prev_content = content
+
+        if rows:
+            printed_page = str(rows[0].get("printed_page") or pdf_page)
+            chapter = str(rows[0].get("chapter") or "")
+        elif getattr(resolved, "local_path", None) is not None and can_render_image:
+            pdf_total, printed_page, chapter = await run_in_threadpool(
+                get_pdf_page_meta, resolved.local_path, pdf_page
+            )
+            if total_pages == 0 and pdf_total > 0:
+                total_pages = pdf_total
+        else:
+            printed_page = str(pdf_page)
+            chapter = ""
+
+        prev_page = pdf_page - 1 if pdf_page > 1 else None
+        next_page = (
+            pdf_page + 1
+            if (total_pages == 0 and next_text_page is not None) or (total_pages > 0 and pdf_page < total_pages)
+            else None
+        )
+
+        return BookPageOut(
+            book_id=book_id,
+            book_title=title,
+            subject=str(book.get("subject") or ""),
+            pdf_page=pdf_page,
+            printed_page=printed_page,
+            chapter=chapter,
+            total_pages=total_pages,
+            prev_page=prev_page,
+            next_page=next_page,
+            prev_text_page=prev_text_page,
+            next_text_page=next_text_page,
+            has_pdf=has_pdf,
+            can_render_image=can_render_image,
+            pdf_url=pdf_url,
+            is_empty_text=len(chunks_out) == 0,
+            chunks=chunks_out,
+        )
+
+    @app.get("/api/books/{book_id}/pages/{pdf_page}/image")
+    async def get_book_page_image(
+        book_id: int,
+        pdf_page: int,
+        dpi: int = Query(default=150, ge=72, le=220),
+        highlight_chunk_id: int | None = Query(default=None, ge=1),
+        highlight_query: str = Query(default="", max_length=320),
+    ):
+        db: DatabaseClient = app.state.db
+        book = await db.get_book(book_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Book not found.")
+
+        _, _, _, resolved = _pdf_info(book_id, str(book["title"]))
+        local_path = getattr(resolved, "local_path", None)
+        if local_path is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Original PDF file is not available on this server.",
+            )
+
+        highlight_text = ""
+        if highlight_chunk_id is not None:
+            chunk = await db.get_chunk_by_id(book_id, pdf_page, highlight_chunk_id)
+            if chunk is not None:
+                highlight_text = str(chunk.get("content") or "")
+
+        try:
+            png_bytes, _ = await run_in_threadpool(
+                render_pdf_page_png,
+                local_path,
+                pdf_page,
+                dpi,
+                highlight_text,
+                highlight_query,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except IndexError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+
+    @app.get("/api/books/{book_id}/pdf")
+    async def get_book_pdf(book_id: int):
+        db: DatabaseClient = app.state.db
+        book = await db.get_book(book_id)
+        if book is None:
+            raise HTTPException(status_code=404, detail="Book not found.")
+
+        _, _, _, resolved = _pdf_info(book_id, str(book["title"]))
+        local_path = getattr(resolved, "local_path", None)
+        if local_path is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Original PDF file is not available on this server.",
+            )
+
+        return FileResponse(
+            path=local_path,
+            media_type="application/pdf",
+            filename=local_path.name,
+            content_disposition_type="inline",
+        )
 
     @app.post("/api/ask", response_model=AskResponse)
     async def ask(req: AskRequest):

@@ -11,11 +11,13 @@ import {
   type ExamFormat,
 } from "@/lib/api";
 import { BookSidebar } from "@/components/BookSidebar";
+import { BookPageViewer } from "@/components/BookPageViewer";
 import { ExamAnswerView } from "@/components/ExamAnswerView";
 import {
   ServerWakeBanner,
   type ServerStatus,
 } from "@/components/ServerWakeBanner";
+import type { PageReferenceTarget } from "@/lib/citations";
 
 const SAMPLE_QUESTIONS = [
   "Define and classify nephrotic syndrome with clinical features",
@@ -35,6 +37,7 @@ export default function HomePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<AskResponse | null>(null);
+  const [activeRef, setActiveRef] = useState<PageReferenceTarget | null>(null);
 
   const wakeAndLoadBooks = useCallback(async () => {
     setServerStatus("waking");
@@ -192,10 +195,17 @@ export default function HomePage() {
           )}
 
           {result && (
-            <ExamAnswerView question={askedQuestion} response={result} />
+            <ExamAnswerView
+              question={askedQuestion}
+              response={result}
+              books={books}
+              onOpenReference={setActiveRef}
+            />
           )}
         </section>
       </main>
+
+      <BookPageViewer target={activeRef} onClose={() => setActiveRef(null)} />
     </div>
   );
 }

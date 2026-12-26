@@ -1,14 +1,28 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { BookMarked, Check, Copy, ChevronDown, ChevronUp } from "lucide-react";
-import type { AskResponse, SourceCitation } from "@/lib/api";
+import {
+  BookMarked,
+  BookOpen,
+  Check,
+  Copy,
+  ChevronDown,
+  ChevronUp,
+} from "lucide-react";
+import type { AskResponse, Book, SourceCitation } from "@/lib/api";
+import {
+  linkifyCitations,
+  parseRefHref,
+  type PageReferenceTarget,
+} from "@/lib/citations";
 
 interface ExamAnswerViewProps {
   question: string;
   response: AskResponse;
+  books: Book[];
+  onOpenReference: (ref: PageReferenceTarget) => void;
 }
 
 function formatPageText(src: SourceCitation): string {
@@ -18,9 +32,19 @@ function formatPageText(src: SourceCitation): string {
   return `Page ${src.printed_page || src.pdf_page}`;
 }
 
-export function ExamAnswerView({ question, response }: ExamAnswerViewProps) {
+export function ExamAnswerView({
+  question,
+  response,
+  books,
+  onOpenReference,
+}: ExamAnswerViewProps) {
   const [copied, setCopied] = useState(false);
   const [expandedSources, setExpandedSources] = useState(true);
+
+  const linkedMarkdown = useMemo(
+    () => linkifyCitations(response.answer, response.sources, books),
+    [response.answer, response.sources, books]
+  );
 
   async function handleCopy() {
     await navigator.clipboard.writeText(response.answer);
@@ -61,8 +85,38 @@ export function ExamAnswerView({ question, response }: ExamAnswerViewProps) {
         </div>
 
         <article className="exam-prose max-w-none">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
-            {response.answer}
+          <ReactMarkdown
+            remarkPlugins={[remarkGfm]}
+            components={{
+              a({ href, children, ...props }) {
+                const refTarget = parseRefHref(href, response.sources, books);
+                if (refTarget) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => onOpenReference(refTarget)}
+                      title={`Open ${refTarget.bookTitle} — Page ${refTarget.printedPage || refTarget.pdfPage}`}
+                      className="mx-0.5 inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 align-baseline text-[0.82em] font-semibold text-indigo-700 transition hover:border-indigo-400 hover:bg-indigo-100 hover:text-indigo-900"
+                    >
+                      <BookOpen className="h-3 w-3 shrink-0" />
+                      <span>{children}</span>
+                    </button>
+                  );
+                }
+                return (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    {...props}
+                  >
+                    {children}
+                  </a>
+                );
+              },
+            }}
+          >
+            {linkedMarkdown}
           </ReactMarkdown>
         </article>
       </div>
@@ -77,6 +131,9 @@ export function ExamAnswerView({ question, response }: ExamAnswerViewProps) {
             <span className="flex items-center gap-2 text-sm font-semibold text-slate-800">
               <BookMarked className="h-4 w-4 text-indigo-600" />
               Textbook Page References ({response.sources.length})
+              <span className="hidden text-xs font-normal text-slate-400 sm:inline">
+                — Click any reference to open the book page
+              </span>
             </span>
             {expandedSources ? (
               <ChevronUp className="h-4 w-4 text-slate-500" />
@@ -88,15 +145,26 @@ export function ExamAnswerView({ question, response }: ExamAnswerViewProps) {
           {expandedSources && (
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {response.sources.map((src, idx) => (
-                <div
+                <button
                   key={`${src.id}-${idx}`}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5"
+                  type="button"
+                  onClick={() =>
+                    onOpenReference({
+                      bookId: src.book_id,
+                      bookTitle: src.book_title,
+                      pdfPage: src.pdf_page,
+                      printedPage: src.printed_page,
+                      highlightChunkId: src.id,
+                      chapter: src.chapter,
+                    })
+                  }
+                  className="group flex h-full flex-col rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-left transition hover:border-indigo-400 hover:bg-indigo-50/50 hover:shadow-sm focus:outline-none focus:ring-2 focus:ring-indigo-200"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-900">
+                  <div className="flex w-full flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-900 group-hover:text-indigo-900">
                       {src.book_title}
                     </span>
-                    <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800">
+                    <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800 group-hover:bg-indigo-600 group-hover:text-white">
                       {formatPageText(src)}
                     </span>
                   </div>
@@ -105,10 +173,14 @@ export function ExamAnswerView({ question, response }: ExamAnswerViewProps) {
                       Chapter: {src.chapter}
                     </div>
                   )}
-                  <p className="mt-2 text-xs leading-relaxed text-slate-600">
+                  <p className="mt-2 flex-1 text-xs leading-relaxed text-slate-600">
                     {src.snippet}
                   </p>
-                </div>
+                  <div className="mt-3 inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 group-hover:text-indigo-800">
+                    <BookOpen className="h-3.5 w-3.5" />
+                    Open page to study
+                  </div>
+                </button>
               ))}
             </div>
           )}

@@ -191,3 +191,196 @@ def test_groq_ai_client_chat_completion():
     assert captured["body"]["model"] == "openai/gpt-oss-120b"
     assert captured["body"]["messages"][0]["role"] == "system"
     assert captured["body"]["messages"][1]["content"] == "user prompt"
+
+
+def test_book_page_endpoint_and_overlap_stitching():
+    import asyncio
+
+    db = DatabaseClient("file::memory:", embedding_dim=4)
+
+    async def _seed():
+        await db.init_schema()
+        await db.execute(
+            "INSERT INTO books (id, title, subject, total_pages) VALUES (?, ?, ?, ?);",
+            [1, "Robbins Pathology", "Pathology", 100],
+        )
+        overlap = "massive proteinuria (>3.5 g/day), hypoalbuminemia, and edema."
+        c0 = f"Intro to nephrotic syndrome. It features {overlap}"
+        c1 = f"{overlap} Hyperlipidemia and lipiduria also occur."
+        c2 = "Next page covers nephritic syndrome."
+        rows = [
+            (1, 1, 10, "6", "Renal Disease", 0, c0),
+            (2, 1, 10, "6", "Renal Disease", 1, c1),
+            (3, 1, 12, "8", "Renal Disease", 0, c2),
+        ]
+        for cid, bid, pdf_p, prt_p, chap, cidx, content in rows:
+            await db.execute(
+                """
+                INSERT INTO chunks (id, book_id, pdf_page, printed_page, chapter, chunk_index, content, embedding)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                [cid, bid, pdf_p, prt_p, chap, cidx, content, json.dumps([1.0, 0.0, 0.0, 0.0])],
+            )
+
+    asyncio.run(_seed())
+    settings = Settings(
+        turso_database_url="file::memory:",
+        groq_api_key="test-key",
+        embedding_dimensions=4,
+        books_pdf_dir="/nonexistent-dir-for-test",
+    )
+    app = create_app(settings=settings, db_client=db, ai_client=FakeAI())
+
+    with TestClient(app) as client:
+        r_page = client.get("/api/books/1/pages/10")
+        assert r_page.status_code == 200
+        data = r_page.json()
+        assert data["book_id"] == 1
+        assert data["printed_page"] == "6"
+        assert data["chapter"] == "Renal Disease"
+        assert data["prev_page"] == 9
+        assert data["next_page"] == 11
+        assert data["prev_text_page"] is None
+        assert data["next_text_page"] == 12
+        assert data["is_empty_text"] is False
+        assert data["has_pdf"] is False
+        assert len(data["chunks"]) == 2
+        assert data["chunks"][0]["overlap_with_prev"] == 0
+        assert data["chunks"][1]["overlap_with_prev"] == len(
+            "massive proteinuria (>3.5 g/day), hypoalbuminemia, and edema."
+        )
+
+        # Page with no text chunks still returns 200 with adjacent text page pointers
+        r_blank = client.get("/api/books/1/pages/11")
+        assert r_blank.status_code == 200
+        blank = r_blank.json()
+        assert blank["is_empty_text"] is True
+        assert blank["prev_text_page"] == 10
+        assert blank["next_text_page"] == 12
+
+        # Missing PDF endpoints return 404 cleanly
+        assert client.get("/api/books/1/pdf").status_code == 404
+        assert client.get("/api/books/1/pages/10/image").status_code == 404
+
+        # Error cases
+        assert client.get("/api/books/999/pages/1").status_code == 404
+        assert client.get("/api/books/1/pages/0").status_code == 400
+        assert client.get("/api/books/1/pages/101").status_code == 400
+
+
+def test_local_pdf_serving_and_page_image_render(tmp_path: Path):
+    import asyncio
+    import fitz
+
+    pdf_path = tmp_path / "Sample_Book_Edition_1.pdf"
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 72), "Page 1 Pharmacology Intro")
+    p2 = doc.new_page()
+    p2.insert_text((72, 72), "Page 2 Beta Blockers")
+    doc.save(pdf_path)
+    doc.close()
+
+    db = DatabaseClient("file::memory:", embedding_dim=4)
+
+    async def _seed():
+        await db.init_schema()
+        await db.execute(
+            "INSERT INTO books (id, title, subject, total_pages) VALUES (?, ?, ?, ?);",
+            [1, "Sample Book Edition 1", "Pharmacology", 2],
+        )
+
+    asyncio.run(_seed())
+    settings = Settings(
+        turso_database_url="file::memory:",
+        groq_api_key="test-key",
+        embedding_dimensions=4,
+        books_pdf_dir=str(tmp_path),
+    )
+    app = create_app(settings=settings, db_client=db, ai_client=FakeAI())
+
+    with TestClient(app) as client:
+        books = client.get("/api/books").json()
+        assert books[0]["has_pdf"] is True
+        assert books[0]["can_render_image"] is True
+        assert books[0]["pdf_url"] == "/api/books/1/pdf"
+
+        page = client.get("/api/books/1/pages/2").json()
+        assert page["has_pdf"] is True
+        assert page["can_render_image"] is True
+        assert page["is_empty_text"] is True
+
+        r_img = client.get("/api/books/1/pages/2/image?dpi=96")
+        assert r_img.status_code == 200
+        assert r_img.headers["content-type"] == "image/png"
+        assert r_img.content.startswith(b"\x89PNG")
+
+        r_pdf = client.get("/api/books/1/pdf")
+        assert r_pdf.status_code == 200
+        assert r_pdf.headers["content-type"] == "application/pdf"
+        assert r_pdf.content.startswith(b"%PDF")
+
+        assert client.get("/api/books/1/pages/3/image").status_code == 400
+
+
+def test_pdf_page_image_highlights_cited_chunk_and_sentence(tmp_path: Path):
+    import asyncio
+    import fitz
+
+    pdf_path = tmp_path / "Highlight_Test_Book.pdf"
+    doc = fitz.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 100),
+        "Alpha paragraph introduces drug receptors and ligand binding mechanisms clearly.",
+    )
+    page.insert_text(
+        (72, 140),
+        "Rasburicase alleviates high uric acid burden by converting uric acid into allantoin.",
+    )
+    doc.save(pdf_path)
+    doc.close()
+
+    chunk_text = (
+        "Alpha paragraph introduces drug receptors and ligand binding mechanisms clearly. "
+        "Rasburicase alleviates high uric acid burden by converting uric acid into allantoin."
+    )
+    db = DatabaseClient("file::memory:", embedding_dim=4)
+
+    async def _seed():
+        await db.init_schema()
+        await db.execute(
+            "INSERT INTO books (id, title, subject, total_pages) VALUES (?, ?, ?, ?);",
+            [1, "Highlight Test Book", "Pharmacology", 1],
+        )
+        await db.execute(
+            """
+            INSERT INTO chunks (id, book_id, pdf_page, printed_page, chapter, chunk_index, content, embedding)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            [10, 1, 1, "1", "Ch 1", 0, chunk_text, json.dumps([1.0, 0.0, 0.0, 0.0])],
+        )
+
+    asyncio.run(_seed())
+    settings = Settings(
+        turso_database_url="file::memory:",
+        groq_api_key="test-key",
+        embedding_dimensions=4,
+        books_pdf_dir=str(tmp_path),
+    )
+    app = create_app(settings=settings, db_client=db, ai_client=FakeAI())
+
+    with TestClient(app) as client:
+        plain = client.get("/api/books/1/pages/1/image?dpi=96")
+        highlighted_chunk = client.get(
+            "/api/books/1/pages/1/image?dpi=96&highlight_chunk_id=10"
+        )
+        highlighted_sentence = client.get(
+            "/api/books/1/pages/1/image?dpi=96&highlight_chunk_id=10"
+            "&highlight_query=Rasburicase%20converts%20uric%20acid%20into%20allantoin"
+        )
+        assert plain.status_code == 200
+        assert highlighted_chunk.status_code == 200
+        assert highlighted_sentence.status_code == 200
+        assert highlighted_chunk.content != plain.content
+        assert highlighted_sentence.content != highlighted_chunk.content

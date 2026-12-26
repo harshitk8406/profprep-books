@@ -234,6 +234,58 @@ class DatabaseClient:
             """
         )
 
+    async def get_book(self, book_id: int) -> dict[str, Any] | None:
+        rows = await self.execute(
+            """
+            SELECT id, title, subject, total_pages
+            FROM books
+            WHERE id = ?
+            LIMIT 1;
+            """,
+            [book_id],
+        )
+        return rows[0] if rows else None
+
+    async def get_page_chunks(self, book_id: int, pdf_page: int) -> list[dict[str, Any]]:
+        return await self.execute(
+            """
+            SELECT id, pdf_page, printed_page, chapter, chunk_index, content
+            FROM chunks
+            WHERE book_id = ? AND pdf_page = ?
+            ORDER BY chunk_index ASC, id ASC;
+            """,
+            [book_id, pdf_page],
+        )
+
+    async def get_chunk_by_id(
+        self, book_id: int, pdf_page: int, chunk_id: int
+    ) -> dict[str, Any] | None:
+        rows = await self.execute(
+            """
+            SELECT id, pdf_page, printed_page, chapter, chunk_index, content
+            FROM chunks
+            WHERE id = ? AND book_id = ? AND pdf_page = ?
+            LIMIT 1;
+            """,
+            [chunk_id, book_id, pdf_page],
+        )
+        return rows[0] if rows else None
+
+    async def get_adjacent_text_pages(
+        self, book_id: int, pdf_page: int
+    ) -> tuple[int | None, int | None]:
+        prev_rows = await self.execute(
+            "SELECT MAX(pdf_page) AS p FROM chunks WHERE book_id = ? AND pdf_page < ?;",
+            [book_id, pdf_page],
+        )
+        next_rows = await self.execute(
+            "SELECT MIN(pdf_page) AS p FROM chunks WHERE book_id = ? AND pdf_page > ?;",
+            [book_id, pdf_page],
+        )
+        prev_p = prev_rows[0]["p"] if prev_rows and prev_rows[0].get("p") is not None else None
+        next_p = next_rows[0]["p"] if next_rows and next_rows[0].get("p") is not None else None
+        return (int(prev_p) if prev_p is not None else None, int(next_p) if next_p is not None else None)
+
     async def vector_search(
         self,
         query_embedding: list[float],

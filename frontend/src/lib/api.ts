@@ -6,6 +6,35 @@ export interface Book {
   subject: string;
   total_pages: number;
   chunk_count: number;
+  has_pdf?: boolean;
+  can_render_image?: boolean;
+  pdf_url?: string | null;
+}
+
+export interface PageChunk {
+  id: number;
+  chunk_index: number;
+  content: string;
+  overlap_with_prev: number;
+}
+
+export interface BookPageResponse {
+  book_id: number;
+  book_title: string;
+  subject: string;
+  pdf_page: number;
+  printed_page: string;
+  chapter: string;
+  total_pages: number;
+  prev_page: number | null;
+  next_page: number | null;
+  prev_text_page: number | null;
+  next_text_page: number | null;
+  has_pdf: boolean;
+  can_render_image: boolean;
+  pdf_url: string | null;
+  is_empty_text: boolean;
+  chunks: PageChunk[];
 }
 
 export interface SourceCitation {
@@ -86,4 +115,53 @@ export async function askQuestion(payload: {
     throw new Error(errText || `Request failed (${res.status})`);
   }
   return res.json();
+}
+
+export async function fetchBookPage(
+  bookId: number,
+  pdfPage: number
+): Promise<BookPageResponse> {
+  const res = await fetchWithTimeout(
+    `${API_BASE}/api/books/${bookId}/pages/${pdfPage}`,
+    {
+      method: "GET",
+      cache: "no-store",
+    },
+    30000
+  );
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(errText || `Failed to load book page (${res.status})`);
+  }
+  return res.json();
+}
+
+export function getBookPageImageUrl(
+  bookId: number,
+  pdfPage: number,
+  dpi = 150,
+  highlightChunkId?: number | null,
+  highlightQuery?: string | null
+): string {
+  const params = new URLSearchParams({ dpi: String(dpi) });
+  if (highlightChunkId && highlightChunkId > 0) {
+    params.set("highlight_chunk_id", String(highlightChunkId));
+  }
+  const trimmedQuery = (highlightQuery || "").trim();
+  if (trimmedQuery) {
+    params.set("highlight_query", trimmedQuery.slice(0, 300));
+  }
+  return `${API_BASE}/api/books/${bookId}/pages/${pdfPage}/image?${params.toString()}`;
+}
+
+export function resolveBookPdfUrl(
+  pdfUrl: string | null | undefined,
+  pdfPage?: number
+): string | null {
+  if (!pdfUrl) return null;
+  const full = /^https?:\/\//i.test(pdfUrl) ? pdfUrl : `${API_BASE}${pdfUrl}`;
+  if (pdfPage && pdfPage >= 1 && !full.includes("#")) {
+    return `${full}#page=${pdfPage}`;
+  }
+  return full;
 }
