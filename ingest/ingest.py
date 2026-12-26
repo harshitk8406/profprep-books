@@ -66,7 +66,9 @@ def decode_cell(cell: dict[str, Any]) -> Any:
     if t == "float":
         return float(cell["value"])
     if t == "blob":
-        return base64.b64decode(cell.get("base64", ""))
+        raw_b64 = str(cell.get("base64", "")).strip()
+        padding = "=" * (-len(raw_b64) % 4)
+        return base64.b64decode(raw_b64 + padding)
     return cell.get("value")
 
 

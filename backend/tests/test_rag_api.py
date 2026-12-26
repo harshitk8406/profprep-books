@@ -527,3 +527,13 @@ def test_turso_book_pages_blob_render_and_highlight_without_local_pdf():
         assert page_pdf.status_code == 200
         assert page_pdf.headers["content-type"] == "application/pdf"
         assert page_pdf.content.startswith(b"%PDF")
+
+
+def test_decode_hrana_blob_handles_unpadded_base64():
+    import base64
+    from app.db import _decode_hrana_cell
+
+    for payload in (b"%PDF-a", b"%PDF-ab", b"%PDF-abc"):
+        unpadded = base64.b64encode(payload).decode("ascii").rstrip("=")
+        decoded = _decode_hrana_cell({"type": "blob", "base64": unpadded})
+        assert decoded == payload

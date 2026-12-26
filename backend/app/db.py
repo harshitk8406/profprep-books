@@ -53,7 +53,9 @@ def _decode_hrana_cell(cell: dict[str, Any]) -> Any:
     if ctype == "float":
         return float(cell["value"])
     if ctype == "blob":
-        return base64.b64decode(cell.get("base64", ""))
+        raw_b64 = str(cell.get("base64", "")).strip()
+        padding = "=" * (-len(raw_b64) % 4)
+        return base64.b64decode(raw_b64 + padding)
     return cell.get("value")
 
 
